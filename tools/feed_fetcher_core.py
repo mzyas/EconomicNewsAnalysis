@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import gzip
 import json
+import logging
 import sys
 import time
 import urllib.error
@@ -25,11 +26,14 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 import yaml
 
 from .item_identity import make_item_id
+
+logger = logging.getLogger(__name__)
 
 # ── data model ──────────────────────────────────────────────────────────────
 
@@ -104,28 +108,56 @@ def _get_link(el: ET.Element) -> str:
     return ""
 
 
+# Formats tried after the RFC 2822 / ISO 8601 parsers, for feeds that emit
+# neither (kept from the previous implementation for compatibility).
+_LEGACY_DATE_FORMATS = (
+    "%d %b %Y %H:%M:%S %Z",  # PBoC: "4 Jun 2026 16:00:00 GMT"
+    "%d %b %Y %H:%M:%S %z",
+    "%Y-%m-%d %H:%M:%S",
+    "%Y-%m-%d",
+)
+
+
 def _parse_pubdate(raw: str) -> str:
-    """Try to parse various date formats and return ISO 8601."""
-    formats = [
-        "%a, %d %b %Y %H:%M:%S %z",  # RFC 2822
-        "%a, %d %b %Y %H:%M:%S %Z",
-        "%d %b %Y %H:%M:%S %Z",  # PBoC: "4 Jun 2026 16:00:00 GMT"
-        "%d %b %Y %H:%M:%S %z",
-        "%Y-%m-%dT%H:%M:%S%z",  # ISO 8601
-        "%Y-%m-%dT%H:%M:%SZ",
-        "%Y-%m-%dT%H:%M:%S",
-        "%Y-%m-%d %H:%M:%S",
-        "%Y-%m-%d",
-    ]
-    for fmt in formats:
+    """Parse a feed date and return it normalized to UTC ISO 8601.
+
+    RFC 2822 dates go through ``email.utils.parsedate_to_datetime`` (the
+    old ``strptime``/``%Z`` path failed on abbreviations such as EST/JST
+    and silently re-labelled matched ones as UTC); ISO 8601 goes through
+    ``datetime.fromisoformat``, which also covers fractional seconds.
+    Every successful result is converted with ``astimezone(utc)`` so a
+    ``+09:00`` timestamp no longer keeps its original offset — downstream
+    string comparisons and sorting depend on a single offset. Unparseable
+    values are returned unchanged (callers treat them as "unknown date")
+    but now produce a warning instead of failing silently.
+    """
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    dt: datetime | None = None
+    try:
+        dt = parsedate_to_datetime(text)
+    except (TypeError, ValueError):
+        dt = None
+    if dt is None:
+        candidate = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
         try:
-            dt = datetime.strptime(raw.strip(), fmt)
-            if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=timezone.utc)
-            return dt.isoformat()
+            dt = datetime.fromisoformat(candidate)
         except ValueError:
-            continue
-    return raw.strip()
+            dt = None
+    if dt is None:
+        for fmt in _LEGACY_DATE_FORMATS:
+            try:
+                dt = datetime.strptime(text, fmt)
+                break
+            except ValueError:
+                continue
+    if dt is None:
+        logger.warning("could not parse publication date: %r", text)
+        return text
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc).isoformat()
 
 
 def _clean_html(raw: str) -> str:

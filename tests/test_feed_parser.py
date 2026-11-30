@@ -54,6 +54,35 @@ class FeedParserTests(unittest.TestCase):
     def test_unknown_date_is_preserved(self):
         self.assertEqual(_parse_pubdate("not-a-date"), "not-a-date")
 
+    def test_unknown_date_logs_a_warning(self):
+        with self.assertLogs("tools.feed_fetcher_core", level="WARNING") as logs:
+            _parse_pubdate("not-a-date")
+        self.assertIn("not-a-date", "".join(logs.output))
+
+    def test_rfc2822_gmt_and_numeric_offset(self):
+        self.assertEqual(
+            _parse_pubdate("Thu, 04 Jun 2026 16:00:00 GMT"), "2026-06-04T16:00:00+00:00"
+        )
+        self.assertEqual(
+            _parse_pubdate("Thu, 04 Jun 2026 16:00:00 +0900"), "2026-06-04T07:00:00+00:00"
+        )
+
+    def test_iso_with_offset_is_normalized_to_utc(self):
+        self.assertEqual(
+            _parse_pubdate("2026-06-04T16:00:00+09:00"), "2026-06-04T07:00:00+00:00"
+        )
+
+    def test_iso_fractional_seconds(self):
+        self.assertEqual(
+            _parse_pubdate("2026-06-04T16:00:00.123456Z"), "2026-06-04T16:00:00.123456+00:00"
+        )
+        self.assertEqual(
+            _parse_pubdate("2026-06-04T16:00:00.5+09:00"), "2026-06-04T07:00:00.500000+00:00"
+        )
+
+    def test_pboc_style_date(self):
+        self.assertEqual(_parse_pubdate("4 Jun 2026 16:00:00 GMT"), "2026-06-04T16:00:00+00:00")
+
     def test_source_summary_is_not_truncated(self):
         rss = f"""<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0"><channel><item>

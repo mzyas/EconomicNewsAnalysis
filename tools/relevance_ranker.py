@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from .source_quality import assess_grounding_status
@@ -23,16 +23,26 @@ def _parse_dt(value: Any) -> datetime | None:
     return None
 
 
+# A publication time further in the future than this cannot be a genuine
+# "just published" item (small clock/timezone skew aside); it must not earn
+# the maximum recency bonus.
+FUTURE_TOLERANCE = timedelta(hours=1)
+
+
 def _recency_delta(published_at: Any, now: datetime | None = None) -> tuple[float, str | None]:
     """Score adjustment by article age. Fresh items gain, stale items lose.
 
     Returns ``(delta, reason)``. Missing/unparseable dates are neutral (0.0) —
     many sources omit a usable date, so we neither reward nor punish them here.
+    Timestamps beyond ``FUTURE_TOLERANCE`` in the future are likewise neutral
+    but carry a reason marking them as anomalous.
     """
     dt = _parse_dt(published_at)
     if dt is None:
         return 0.0, None
     now = now or datetime.now(timezone.utc)
+    if dt - now > FUTURE_TOLERANCE:
+        return 0.0, "发布时间异常(未来时间)"
     age_days = (now - dt).total_seconds() / 86400.0
     if age_days <= 1:
         return 0.10, "最新发布(24h内)"
@@ -164,20 +174,28 @@ def score_item(item: dict[str, Any], focus_assets: list[str] | None = None) -> d
     return ranked
 
 
+def _published_sort_value(item: dict[str, Any]) -> float:
+    """Epoch seconds of ``published_at`` for ordering.
+
+    Comparing the raw strings mis-orders items whose timestamps carry
+    different UTC offsets (``+09:00`` vs ``Z``); parsing first makes the
+    tie-break chronological. Unparseable dates sort as oldest.
+    """
+    dt = _parse_dt(item.get("published_at"))
+    return dt.timestamp() if dt is not None else float("-inf")
+
+
+def _rank_sort_key(item: dict[str, Any]) -> tuple[float, float, str]:
+    return (item["relevance_score"], _published_sort_value(item), item.get("title", ""))
+
+
 def rank_items(
     items: list[dict[str, Any]],
     focus_assets: list[str] | None = None,
     limit: int | None = None,
 ) -> list[dict[str, Any]]:
     ranked = [score_item(item, focus_assets) for item in items]
-    ranked.sort(
-        key=lambda item: (
-            item["relevance_score"],
-            item.get("published_at", ""),
-            item.get("title", ""),
-        ),
-        reverse=True,
-    )
+    ranked.sort(key=_rank_sort_key, reverse=True)
     if limit is None or len(ranked) <= limit:
         return ranked
 
@@ -206,14 +224,7 @@ def rank_items(
                 "来源多样性保留",
             ]
             selected.append(item)
-        selected.sort(
-            key=lambda item: (
-                item["relevance_score"],
-                item.get("published_at", ""),
-                item.get("title", ""),
-            ),
-            reverse=True,
-        )
+        selected.sort(key=_rank_sort_key, reverse=True)
     return selected
 
 
