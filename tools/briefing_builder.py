@@ -10,7 +10,6 @@ from typing import Any
 from .email_render import _importance_label, _truncate_signal
 from .relevance_ranker import _parse_dt
 
-
 JST = timezone(timedelta(hours=9))
 
 

@@ -46,9 +46,13 @@ class MakeItemIdTests(unittest.TestCase):
         base = make_item_id("Fed holds rates steady", "https://example.com/story?id=7")
         self.assertEqual(
             base,
-            make_item_id("Fed holds rates steady - Reuters", "https://example.com/story/?id=7&utm_medium=rss"),
+            make_item_id(
+                "Fed holds rates steady - Reuters", "https://example.com/story/?id=7&utm_medium=rss"
+            ),
         )
-        self.assertEqual(base, make_item_id("FED HOLDS RATES STEADY", "https://example.com/story?id=7"))
+        self.assertEqual(
+            base, make_item_id("FED HOLDS RATES STEADY", "https://example.com/story?id=7")
+        )
 
     def test_different_articles_differ(self):
         self.assertNotEqual(
@@ -61,7 +65,8 @@ class MakeItemIdTests(unittest.TestCase):
             {"title": "Fed holds rates steady - Reuters", "link": "https://example.com/story"}
         )
         self.assertEqual(
-            item["id"], make_item_id("Fed holds rates steady - Reuters", "https://example.com/story")
+            item["id"],
+            make_item_id("Fed holds rates steady - Reuters", "https://example.com/story"),
         )
 
 

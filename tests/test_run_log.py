@@ -114,9 +114,7 @@ class HasNewItemsTests(unittest.TestCase):
             )
             warnings: list[str] = []
             state = self._state(["https://x/1", "https://x/2"])
-            self.assertFalse(
-                _has_new_items(state, {"log_path": str(path)}, "deliver", warnings)
-            )
+            self.assertFalse(_has_new_items(state, {"log_path": str(path)}, "deliver", warnings))
             self.assertTrue(warnings)
 
     def test_one_new_item_among_old_ones_is_new(self):
@@ -140,9 +138,7 @@ class HasNewItemsTests(unittest.TestCase):
             )
             warnings: list[str] = []
             state = self._state(["https://x/1"])
-            self.assertFalse(
-                _has_new_items(state, {"log_path": str(path)}, "deliver", warnings)
-            )
+            self.assertFalse(_has_new_items(state, {"log_path": str(path)}, "deliver", warnings))
 
     def test_no_log_or_empty_history_means_new(self):
         warnings: list[str] = []

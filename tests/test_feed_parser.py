@@ -68,9 +68,7 @@ class FeedParserTests(unittest.TestCase):
         )
 
     def test_iso_with_offset_is_normalized_to_utc(self):
-        self.assertEqual(
-            _parse_pubdate("2026-06-04T16:00:00+09:00"), "2026-06-04T07:00:00+00:00"
-        )
+        self.assertEqual(_parse_pubdate("2026-06-04T16:00:00+09:00"), "2026-06-04T07:00:00+00:00")
 
     def test_iso_fractional_seconds(self):
         self.assertEqual(

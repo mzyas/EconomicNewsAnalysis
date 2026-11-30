@@ -64,9 +64,7 @@ def normalize_url(url: str) -> str:
     path = parts.path
     if len(path) > 1 and path.endswith("/"):
         path = path.rstrip("/")
-    return urlunsplit(
-        (parts.scheme.lower(), parts.netloc.lower(), path, query, "")
-    )
+    return urlunsplit((parts.scheme.lower(), parts.netloc.lower(), path, query, ""))
 
 
 def clean_title(title: str) -> str:

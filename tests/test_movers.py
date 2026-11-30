@@ -155,9 +155,7 @@ class MoversNodeTests(unittest.TestCase):
 
     def test_same_story_from_two_symbols_is_merged_once(self):
         state = self._state(
-            market_context={
-                "snapshots": [_snap(), _snap("tsla", "Tesla", day=-7.5, week=-9.0)]
-            },
+            market_context={"snapshots": [_snap(), _snap("tsla", "Tesla", day=-7.5, week=-9.0)]},
             items=[],
         )
         with patch("tools.movers.fetch_rss", return_value=([_feed_item()], None)):

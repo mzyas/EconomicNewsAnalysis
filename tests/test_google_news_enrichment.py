@@ -126,7 +126,9 @@ class GoogleNewsResolveNodeDedupTests(unittest.TestCase):
         # The surviving copy carries an id recomputed from its final URL.
         self.assertEqual(
             update["items"][0]["id"],
-            make_item_id("Fed holds rates - Publisher", "https://publisher.example/story?utm_source=gn"),
+            make_item_id(
+                "Fed holds rates - Publisher", "https://publisher.example/story?utm_source=gn"
+            ),
         )
 
 

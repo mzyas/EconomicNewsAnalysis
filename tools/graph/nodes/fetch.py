@@ -187,10 +187,14 @@ def _dedup_resolved_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     seen_urls: set[str] = set()
     unique: list[dict[str, Any]] = []
     for item in items:
-        if is_google_discovery(item) and item.get("discovery", {}).get(
-            "verification_status"
-        ) == "verified":
-            item = {**item, "id": make_item_id(str(item.get("title", "")), str(item.get("url", "")))}
+        if (
+            is_google_discovery(item)
+            and item.get("discovery", {}).get("verification_status") == "verified"
+        ):
+            item = {
+                **item,
+                "id": make_item_id(str(item.get("title", "")), str(item.get("url", ""))),
+            }
         item_id = str(item.get("id", ""))
         url_key = normalize_url(str(item.get("url", "")))
         if (item_id and item_id in seen_ids) or (url_key and url_key in seen_urls):
