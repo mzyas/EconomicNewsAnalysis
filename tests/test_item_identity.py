@@ -21,6 +21,10 @@ class NormalizeUrlTests(unittest.TestCase):
         self.assertEqual(normalize_url(""), "")
         self.assertEqual(normalize_url("item-123"), "item-123")
 
+    def test_malformed_ipv6_url_does_not_raise(self):
+        self.assertEqual(normalize_url("https://[invalid/news"), "https://[invalid/news")
+        self.assertEqual(normalize_url("http://a[b/c/"), "http://a[b/c")
+
 
 class CleanTitleTests(unittest.TestCase):
     def test_publisher_suffix_is_stripped(self):

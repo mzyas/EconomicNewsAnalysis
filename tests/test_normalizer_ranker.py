@@ -178,6 +178,37 @@ class NormalizerRankerTests(unittest.TestCase):
         self.assertIn("发布时间异常(未来时间)", scored["ranking_reasons"])
         self.assertNotIn("最新发布(24h内)", scored["ranking_reasons"])
 
+    def test_future_publication_loses_tiebreak_at_score_cap(self):
+        now = datetime.now(timezone.utc)
+        future = (now + timedelta(days=3)).isoformat()
+        recent = (now - timedelta(hours=2)).isoformat()
+        base = {
+            "summary": "CPI rose 3.1% year-over-year and policy rate stayed unchanged.",
+            "source_id": "fed_fomc",
+            "source_name": "Federal Reserve",
+            "source_country": "US",
+            "source_tags": ["monetary_policy", "inflation", "interest_rate", "employment"],
+        }
+        items = normalize_news_items(
+            [
+                {
+                    **base,
+                    "title": "Bogus Future Release",
+                    "url": "https://fed.gov/future",
+                    "published": future,
+                },
+                {
+                    **base,
+                    "title": "Legit Fresh Release",
+                    "url": "https://fed.gov/legit",
+                    "published": recent,
+                },
+            ]
+        )
+        ranked = rank_items(items)
+        self.assertEqual(ranked[0]["relevance_score"], ranked[1]["relevance_score"])
+        self.assertEqual(ranked[0]["title"], "Legit Fresh Release")
+
     def test_balance_by_country_caps_dominant_country(self):
         items = [
             {

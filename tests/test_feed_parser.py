@@ -81,6 +81,47 @@ class FeedParserTests(unittest.TestCase):
     def test_pboc_style_date(self):
         self.assertEqual(_parse_pubdate("4 Jun 2026 16:00:00 GMT"), "2026-06-04T16:00:00+00:00")
 
+    def test_regional_timezone_abbreviations_convert_to_utc(self):
+        self.assertEqual(
+            _parse_pubdate("Thu, 04 Jun 2026 16:00:00 JST"), "2026-06-04T07:00:00+00:00"
+        )
+        self.assertEqual(
+            _parse_pubdate("Thu, 04 Jun 2026 16:00:00 EST"), "2026-06-04T21:00:00+00:00"
+        )
+        self.assertEqual(
+            _parse_pubdate("Thu, 04 Jun 2026 16:00:00 BST"), "2026-06-04T15:00:00+00:00"
+        )
+        self.assertEqual(
+            _parse_pubdate("Thu, 04 Jun 2026 16:00:00 CET"), "2026-06-04T15:00:00+00:00"
+        )
+        self.assertEqual(
+            _parse_pubdate("Thu, 04 Jun 2026 16:00:00 CEST"), "2026-06-04T14:00:00+00:00"
+        )
+        self.assertEqual(
+            _parse_pubdate("Thu, 04 Jun 2026 16:00:00 HKT"), "2026-06-04T08:00:00+00:00"
+        )
+
+    def test_unknown_timezone_abbreviation_logs_warning_and_passes_through(self):
+        raw = "Thu, 04 Jun 2026 16:00:00 XYZ"
+        with self.assertLogs("tools.feed_fetcher_core", level="WARNING") as logs:
+            self.assertEqual(_parse_pubdate(raw), raw)
+        self.assertIn(raw, "".join(logs.output))
+
+    def test_malformed_item_link_does_not_abort_fetch_rss(self):
+        rss = b"""<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel>
+<item><title>Bad Link Story</title><link>https://[invalid/news</link><description>Body</description></item>
+<item><title>Good Story</title><link>https://example.com/ok</link><description>Body</description></item>
+</channel></rss>"""
+        source = Source(id="s1", name="S1", type="rss", url="https://example.com/rss")
+        with patch(
+            "tools.feed_fetcher_core.urllib.request.urlopen",
+            return_value=FakeResponse(rss),
+        ):
+            items, error = fetch_rss(source, 10, 1, 1)
+        self.assertIsNone(error)
+        self.assertEqual([item.title for item in items], ["Bad Link Story", "Good Story"])
+
     def test_source_summary_is_not_truncated(self):
         rss = f"""<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0"><channel><item>

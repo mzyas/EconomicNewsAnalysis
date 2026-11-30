@@ -454,6 +454,15 @@ class FreshnessLabelTests(unittest.TestCase):
     def test_future_publication_gets_no_label(self):
         self.assertEqual(_freshness_label("2026-06-12T00:00:00+00:00", self.NOW), "")
 
+    def test_same_jst_day_beyond_future_tolerance_gets_no_label(self):
+        # 2026-06-11 23:00 JST — same JST calendar day as NOW (01:30 JST), +21.5h future.
+        self.assertEqual(_freshness_label("2026-06-11T14:00:00+00:00", self.NOW), "")
+
+    def test_minor_clock_skew_across_jst_midnight_is_today(self):
+        # 2026-06-10 23:55 JST vs 2026-06-11 00:05 JST (+10m skew, within 1h tolerance).
+        late_now = datetime(2026, 6, 10, 14, 55, tzinfo=timezone.utc)
+        self.assertEqual(_freshness_label("2026-06-10T15:05:00+00:00", late_now), "今天")
+
     def test_unknown_date_gets_no_label(self):
         self.assertEqual(_freshness_label("not-a-date", self.NOW), "")
 

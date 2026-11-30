@@ -50,7 +50,10 @@ def normalize_url(url: str) -> str:
     text = str(url or "").strip()
     if not text:
         return ""
-    parts = urlsplit(text)
+    try:
+        parts = urlsplit(text)
+    except ValueError:
+        return text.rstrip("/") if text != "/" else text
     if not parts.netloc:
         return text.rstrip("/") if text != "/" else text
     query = urlencode(

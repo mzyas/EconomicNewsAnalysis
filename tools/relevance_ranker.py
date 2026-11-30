@@ -174,19 +174,25 @@ def score_item(item: dict[str, Any], focus_assets: list[str] | None = None) -> d
     return ranked
 
 
-def _published_sort_value(item: dict[str, Any]) -> float:
+def _published_sort_value(item: dict[str, Any], now: datetime | None = None) -> float:
     """Epoch seconds of ``published_at`` for ordering.
 
     Comparing the raw strings mis-orders items whose timestamps carry
     different UTC offsets (``+09:00`` vs ``Z``); parsing first makes the
-    tie-break chronological. Unparseable dates sort as oldest.
+    tie-break chronological. Unparseable or future-anomalous dates sort
+    as oldest so bogus future timestamps never win a tie-break.
     """
     dt = _parse_dt(item.get("published_at"))
-    return dt.timestamp() if dt is not None else float("-inf")
+    if dt is None:
+        return float("-inf")
+    ref = now or datetime.now(timezone.utc)
+    if dt - ref > FUTURE_TOLERANCE:
+        return float("-inf")
+    return dt.timestamp()
 
 
-def _rank_sort_key(item: dict[str, Any]) -> tuple[float, float, str]:
-    return (item["relevance_score"], _published_sort_value(item), item.get("title", ""))
+def _rank_sort_key(item: dict[str, Any], now: datetime | None = None) -> tuple[float, float, str]:
+    return (item["relevance_score"], _published_sort_value(item, now), item.get("title", ""))
 
 
 def rank_items(
@@ -194,8 +200,9 @@ def rank_items(
     focus_assets: list[str] | None = None,
     limit: int | None = None,
 ) -> list[dict[str, Any]]:
+    now = datetime.now(timezone.utc)
     ranked = [score_item(item, focus_assets) for item in items]
-    ranked.sort(key=_rank_sort_key, reverse=True)
+    ranked.sort(key=lambda item: _rank_sort_key(item, now), reverse=True)
     if limit is None or len(ranked) <= limit:
         return ranked
 
@@ -224,7 +231,7 @@ def rank_items(
                 "来源多样性保留",
             ]
             selected.append(item)
-        selected.sort(key=_rank_sort_key, reverse=True)
+        selected.sort(key=lambda item: _rank_sort_key(item, now), reverse=True)
     return selected
 
 

@@ -83,7 +83,7 @@ class GoogleNewsResolveNodeDedupTests(unittest.TestCase):
             "title": "Fed holds rates",
             "url": "https://publisher.example/story",
             "summary": "Direct feed copy.",
-            "source": {"id": "fed_fomc", "name": "Federal Reserve"},
+            "source": {"id": "fed_fomc", "name": "Federal Reserve", "category": "central_bank"},
         }
 
     def _resolved_item(self):
@@ -112,6 +112,19 @@ class GoogleNewsResolveNodeDedupTests(unittest.TestCase):
             update = google_news_resolve_node(state)
         self.assertEqual(len(update["items"]), 1)
         self.assertEqual(update["items"][0]["id"], self._direct_item()["id"])
+
+    def test_direct_item_wins_when_resolved_google_item_comes_first(self):
+        state = {"items": [self._resolved_item(), self._direct_item()], "config": {}}
+        with patch(
+            "tools.graph.nodes.fetch.enrich_google_news_items",
+            side_effect=lambda items, ct, rt: (items, []),
+        ):
+            update = google_news_resolve_node(state)
+        self.assertEqual(len(update["items"]), 1)
+        self.assertEqual(update["items"][0]["id"], self._direct_item()["id"])
+        self.assertEqual(update["items"][0]["source"]["id"], "fed_fomc")
+        self.assertEqual(update["items"][0]["source"]["category"], "central_bank")
+        self.assertEqual(update["items"][0]["title"], "Fed holds rates")
 
     def test_two_resolutions_to_same_url_collapse(self):
         first = self._resolved_item()

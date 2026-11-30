@@ -44,12 +44,25 @@ def _build_briefing_unbudgeted(state: dict[str, Any]) -> dict[str, Any]:
         ]
         warnings.append(f"本轮 {removed + len(items)} 条新闻中 {removed} 条已在先前投递中发送。")
     daily = state.get("daily", {}) or {}
-    market_impact = daily.get("market_impact")
-    daily_mainlines = daily.get("mainlines")
-    weekly_watchlist = daily.get("weekly_watchlist")
-    # Optional上游合成的中美日宏观背景（国家码 → 文本）。缺省时 builder 退回到
-    # 按国别归并官方条目的确定性版本。
-    macro_background = daily.get("macro_background")
+    if removed:
+        # Invalidate upstream quality-gate syntheses derived from the
+        # unfiltered items so removed items never leak through ``daily.*``.
+        daily = {
+            k: v
+            for k, v in daily.items()
+            if k not in {"mainlines", "market_impact", "weekly_watchlist", "macro_background"}
+        }
+        market_impact = None
+        daily_mainlines = None
+        weekly_watchlist = None
+        macro_background = None
+    else:
+        market_impact = daily.get("market_impact")
+        daily_mainlines = daily.get("mainlines")
+        weekly_watchlist = daily.get("weekly_watchlist")
+        # Optional上游合成的中美日宏观背景（国家码 → 文本）。缺省时 builder 退回到
+        # 按国别归并官方条目的确定性版本。
+        macro_background = daily.get("macro_background")
 
     if not daily_mainlines:
         daily_mainlines = _derive_mainlines(items, analyses)

@@ -181,10 +181,11 @@ def _dedup_resolved_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     but historically left ``id`` untouched, so the same article fetched
     both via Google News and via a direct RSS feed survived twice. Resolved
     items get a fresh id from their final URL, and the whole list is then
-    deduplicated by id and by normalized URL (first occurrence wins).
+    deduplicated by id and by normalized URL. Direct (non-discovery) items
+    take precedence over Google News discovery items regardless of feed order.
     """
-    seen_ids: set[str] = set()
-    seen_urls: set[str] = set()
+    index_by_id: dict[str, int] = {}
+    index_by_url: dict[str, int] = {}
     unique: list[dict[str, Any]] = []
     for item in items:
         if (
@@ -197,12 +198,26 @@ def _dedup_resolved_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
             }
         item_id = str(item.get("id", ""))
         url_key = normalize_url(str(item.get("url", "")))
-        if (item_id and item_id in seen_ids) or (url_key and url_key in seen_urls):
+        existing_idx = (
+            index_by_id.get(item_id)
+            if item_id and item_id in index_by_id
+            else index_by_url.get(url_key)
+            if url_key and url_key in index_by_url
+            else None
+        )
+        if existing_idx is not None:
+            if is_google_discovery(unique[existing_idx]) and not is_google_discovery(item):
+                unique[existing_idx] = item
+                if item_id:
+                    index_by_id[item_id] = existing_idx
+                if url_key:
+                    index_by_url[url_key] = existing_idx
             continue
+        idx = len(unique)
         if item_id:
-            seen_ids.add(item_id)
+            index_by_id[item_id] = idx
         if url_key:
-            seen_urls.add(url_key)
+            index_by_url[url_key] = idx
         unique.append(item)
     return unique
 

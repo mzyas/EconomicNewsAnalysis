@@ -19,6 +19,7 @@ import argparse
 import gzip
 import json
 import logging
+import re
 import sys
 import time
 import urllib.error
@@ -108,10 +109,37 @@ def _get_link(el: ET.Element) -> str:
     return ""
 
 
+# Timezone abbreviations missing from Python stdlib ``email.utils._parsedate_tz``
+# (which only resolves GMT/UTC and North American abbreviations and silently
+# returns naive datetimes for everything else).
+_TZ_ABBREV_OFFSETS: dict[str, str] = {
+    "JST": "+0900",
+    "KST": "+0900",
+    "HKT": "+0800",
+    "SGT": "+0800",
+    "BJT": "+0800",
+    "BST": "+0100",
+    "WET": "+0000",
+    "WEST": "+0100",
+    "CET": "+0100",
+    "CEST": "+0200",
+    "EET": "+0200",
+    "EEST": "+0300",
+    "IST": "+0530",
+    "AEST": "+1000",
+    "AEDT": "+1100",
+    "NZST": "+1200",
+    "NZDT": "+1300",
+}
+_STDLIB_TZ_ABBREVS = frozenset(
+    {"GMT", "UTC", "UT", "Z", "EST", "EDT", "CST", "CDT", "MST", "MDT", "PST", "PDT"}
+)
+_TRAILING_TZ_ABBREV_RE = re.compile(r"\s+([A-Za-z]{2,5})$")
+_ISO_FRAC_RE = re.compile(r"(T\d{2}:\d{2}:\d{2})\.(\d+)")
+
 # Formats tried after the RFC 2822 / ISO 8601 parsers, for feeds that emit
 # neither (kept from the previous implementation for compatibility).
 _LEGACY_DATE_FORMATS = (
-    "%d %b %Y %H:%M:%S %Z",  # PBoC: "4 Jun 2026 16:00:00 GMT"
     "%d %b %Y %H:%M:%S %z",
     "%Y-%m-%d %H:%M:%S",
     "%Y-%m-%d",
@@ -121,26 +149,40 @@ _LEGACY_DATE_FORMATS = (
 def _parse_pubdate(raw: str) -> str:
     """Parse a feed date and return it normalized to UTC ISO 8601.
 
-    RFC 2822 dates go through ``email.utils.parsedate_to_datetime`` (the
-    old ``strptime``/``%Z`` path failed on abbreviations such as EST/JST
-    and silently re-labelled matched ones as UTC); ISO 8601 goes through
-    ``datetime.fromisoformat``, which also covers fractional seconds.
-    Every successful result is converted with ``astimezone(utc)`` so a
-    ``+09:00`` timestamp no longer keeps its original offset — downstream
-    string comparisons and sorting depend on a single offset. Unparseable
-    values are returned unchanged (callers treat them as "unknown date")
-    but now produce a warning instead of failing silently.
+    RFC 2822 dates go through ``email.utils.parsedate_to_datetime`` with
+    regional timezone abbreviations mapped to numeric offsets (stdlib drops
+    non-US abbreviations like JST/BST/CET into naive datetimes); ISO 8601 goes
+    through ``datetime.fromisoformat``, normalized for fractional seconds across
+    Python 3.10+. Every successful result is converted with ``astimezone(utc)``
+    so downstream sorting compares a single offset. Unparseable values or
+    unrecognized timezone abbreviations are returned unchanged with a warning.
     """
     text = str(raw or "").strip()
     if not text:
         return ""
+    rfc_text = text
+    unknown_tz_abbrev = False
+    tz_match = _TRAILING_TZ_ABBREV_RE.search(text)
+    if tz_match:
+        abbrev = tz_match.group(1).upper()
+        if abbrev in _TZ_ABBREV_OFFSETS:
+            rfc_text = text[: tz_match.start()] + " " + _TZ_ABBREV_OFFSETS[abbrev]
+        elif abbrev not in _STDLIB_TZ_ABBREVS:
+            unknown_tz_abbrev = True
     dt: datetime | None = None
     try:
-        dt = parsedate_to_datetime(text)
-    except (TypeError, ValueError):
+        dt = parsedate_to_datetime(rfc_text)
+    except (TypeError, ValueError, OverflowError, IndexError):
         dt = None
+    if dt is not None and dt.tzinfo is None and unknown_tz_abbrev:
+        logger.warning("could not parse timezone in publication date: %r", text)
+        return text
     if dt is None:
         candidate = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
+        candidate = _ISO_FRAC_RE.sub(
+            lambda match: f"{match.group(1)}.{match.group(2).ljust(6, '0')[:6]}",
+            candidate,
+        )
         try:
             dt = datetime.fromisoformat(candidate)
         except ValueError:

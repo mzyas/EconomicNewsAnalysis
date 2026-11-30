@@ -8,7 +8,7 @@ from html import escape
 from typing import Any
 
 from .email_render import _importance_label, _truncate_signal
-from .relevance_ranker import _parse_dt
+from .relevance_ranker import FUTURE_TOLERANCE, _parse_dt
 
 JST = timezone(timedelta(hours=9))
 
@@ -18,17 +18,20 @@ def _freshness_label(published_at: Any, now: datetime | None = None) -> str:
 
     Ages are counted in JST calendar days so the label agrees with the
     JST report date in the email subject (previously UTC days were used,
-    which disagreed across the UTC midnight boundary). Future-dated items
-    get no label instead of "今天".
+    which disagreed across the UTC midnight boundary). Timestamps beyond
+    ``FUTURE_TOLERANCE`` in the future get no label, while minor clock
+    skew within tolerance across JST midnight counts as ``"今天"``.
     """
     dt = _parse_dt(published_at)
     if dt is None:
         return ""
     now = now or datetime.now(timezone.utc)
-    age = (now.astimezone(JST).date() - dt.astimezone(JST).date()).days
-    if age < 0:
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    if dt - now > FUTURE_TOLERANCE:
         return ""
-    if age == 0:
+    age = (now.astimezone(JST).date() - dt.astimezone(JST).date()).days
+    if age <= 0:
         return "今天"
     if age == 1:
         return "昨天"

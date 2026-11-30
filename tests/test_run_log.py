@@ -3,10 +3,12 @@ import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 
+from tools.dedup import delivered_url_set
 from tools.graph.nodes.delivery import _has_new_items
 from tools.run_log import (
     append_log,
     evaluate_fetch_window,
+    read_entries,
     read_last_entry,
     read_recent_delivery_urls,
 )
@@ -96,6 +98,45 @@ class RecentDeliveryUrlsTests(unittest.TestCase):
                 )
             self.assertEqual(
                 read_recent_delivery_urls(path, limit=2), {"https://x/2", "https://x/3"}
+            )
+
+    def test_empty_news_deliveries_do_not_evict_prior_deliveries(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "runtime.jsonl"
+            append_log(path, {"email_sent": True, "mode": "deliver", "item_urls": ["https://x/1"]})
+            for _ in range(5):
+                append_log(path, {"email_sent": True, "mode": "deliver", "item_urls": []})
+            self.assertEqual(read_recent_delivery_urls(path), {"https://x/1"})
+
+    def test_failure_notification_does_not_count_or_pollute_history(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "runtime.jsonl"
+            _write(
+                path,
+                {"email_sent": True, "mode": "deliver", "item_urls": ["https://x/1"]},
+                {
+                    "email_sent": True,
+                    "mode": "deliver",
+                    "delivery_kind": "failure_notification",
+                    "item_urls": ["https://x/unsent"],
+                },
+            )
+            self.assertEqual(read_recent_delivery_urls(path), {"https://x/1"})
+
+    def test_corrupt_and_non_object_lines_are_skipped_without_losing_history(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "runtime.jsonl"
+            path.write_text(
+                '{"email_sent": true, "mode": "deliver", "item_urls": ["https://x/1"]}\n'
+                "null\n"
+                "[1, 2, 3]\n"
+                "{broken json\n"
+                '{"email_sent": true, "mode": "deliver", "item_urls": ["https://x/2"]}\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(len(read_entries(path)), 2)
+            self.assertEqual(
+                delivered_url_set({"log_path": str(path)}), {"https://x/1", "https://x/2"}
             )
 
 

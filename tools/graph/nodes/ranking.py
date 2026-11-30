@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from ...dedup import filter_previously_delivered
 from ...relevance_ranker import balance_by_country, rank_items
 from ._common import _append_errors
 
@@ -15,8 +16,20 @@ def rank_items_node(state: dict[str, Any]) -> dict[str, Any]:
     """Rank items by macroeconomic relevance with per-category quotas."""
     config = state.get("config", {}) or {}
     items = list(state.get("items", []))
+    mode = str(state.get("mode", ""))
+    warnings = list(state.get("warnings", []))
+    removed = 0
+    if mode in {"briefing", "deliver"}:
+        items, removed = filter_previously_delivered(items, config, mode)
+        if removed:
+            warnings.append(
+                f"本轮 {removed + len(items)} 条新闻中 {removed} 条已在先前投递中发送。"
+            )
     if not items:
-        return {"ranked_items": [], "items": [], "_phase": "ranked"}
+        update: dict[str, Any] = {"ranked_items": [], "items": [], "_phase": "ranked"}
+        if removed:
+            update["warnings"] = warnings
+        return update
     try:
         from ...briefing_builder import _item_category
 
@@ -84,10 +97,16 @@ def rank_items_node(state: dict[str, Any]) -> dict[str, Any]:
         )
     except Exception as exc:
         logger.exception("rank_items failed")
-        return {
+        fallback: dict[str, Any] = {
             "ranked_items": items,
             "items": items,
             "_phase": "ranked",
             "errors": _append_errors(state, [{"type": "RankError", "message": str(exc)}]),
         }
-    return {"ranked_items": ranked, "items": ranked, "_phase": "ranked"}
+        if removed:
+            fallback["warnings"] = warnings
+        return fallback
+    result: dict[str, Any] = {"ranked_items": ranked, "items": ranked, "_phase": "ranked"}
+    if removed:
+        result["warnings"] = warnings
+    return result

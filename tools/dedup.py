@@ -55,7 +55,7 @@ def filter_previously_delivered(
     Fail-open: a missing or unreadable log keeps every item — cross-run
     dedup must never take down briefing generation.
     """
-    if not items or mode == "trend":
+    if not items or mode in {"trend", "fetch", "analyze"}:
         return list(items), 0
     prev_urls = delivered_url_set(config)
     if not prev_urls:

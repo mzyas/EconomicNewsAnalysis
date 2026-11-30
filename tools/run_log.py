@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import json
+import logging
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 # Record types that share the run-log file but are not run entries. Readers
 # that look for "the last run" must skip them: a checkpoint summary carries
@@ -26,15 +29,22 @@ def append_log(path: Path, entry: dict[str, Any]) -> None:
 
 
 def read_entries(path: Path) -> list[dict[str, Any]]:
-    """All run entries in file order, with auxiliary records filtered out."""
+    """All run entries in file order, with auxiliary and corrupt lines filtered out."""
     if not path.exists():
         return []
     entries: list[dict[str, Any]] = []
     with path.open(encoding="utf-8") as handle:
-        for line in handle:
+        for lineno, line in enumerate(handle, start=1):
             if not line.strip():
                 continue
-            entry = json.loads(line)
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError as exc:
+                logger.warning("skipping corrupt run-log line %d in %s: %s", lineno, path, exc)
+                continue
+            if not isinstance(entry, dict):
+                logger.warning("skipping non-object run-log line %d in %s", lineno, path)
+                continue
             if entry.get("record_type") in AUXILIARY_RECORD_TYPES:
                 continue
             entries.append(entry)
@@ -49,10 +59,11 @@ def read_last_entry(path: Path) -> dict[str, Any] | None:
 
 
 def read_recent_delivery_urls(path: Path, limit: int = DELIVERY_URL_HISTORY) -> set[str]:
-    """Aggregate ``item_urls`` from the most recent successful deliveries.
+    """Aggregate ``item_urls`` from the most recent successful item deliveries.
 
-    Only entries that actually sent email count: a ``trend`` run or a failed
-    run must not overwrite the record of what subscribers already received.
+    Only entries that actually emailed non-empty briefing items count: a
+    ``trend`` run, a failed run, a ``failure_notification``, or an empty-news
+    delivery must not overwrite or evict the record of what subscribers received.
     """
     urls: set[str] = set()
     deliveries = 0
@@ -61,8 +72,13 @@ def read_recent_delivery_urls(path: Path, limit: int = DELIVERY_URL_HISTORY) -> 
             break
         if not entry.get("email_sent") or entry.get("mode") == "trend":
             continue
+        if entry.get("delivery_kind") == "failure_notification":
+            continue
+        entry_urls = [str(url).strip() for url in entry.get("item_urls") or [] if str(url).strip()]
+        if not entry_urls:
+            continue
         deliveries += 1
-        urls.update(str(url) for url in entry.get("item_urls") or [] if url)
+        urls.update(entry_urls)
     return urls
 
 

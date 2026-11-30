@@ -9,11 +9,13 @@ backstop and must agree with the pre-filter without warning twice.
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from tools.analyzer import analyze_item
 from tools.dedup import filter_previously_delivered
-from tools.graph.nodes import build_briefing_node
+from tools.graph.nodes import build_briefing_node, quality_gate_node
 from tools.graph.nodes.delivery import _has_new_items
+from tools.graph.workflow import run_workflow
 from tools.normalizer import normalize_news_item
 from tools.run_log import append_log
 
@@ -158,6 +160,161 @@ class BriefingNodeDedupTests(unittest.TestCase):
             warnings = list(merged["warnings"])
             self.assertTrue(_has_new_items(merged, {"log_path": str(path)}, "deliver", warnings))
             self.assertEqual(warnings, list(merged["warnings"]))
+
+    def test_invalidates_stale_daily_synthesis_from_quality_gate(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "runtime.jsonl"
+            _delivered(path, OLD_URL)
+            old = {
+                **_item(OLD_TITLE, OLD_URL),
+                "source": {
+                    "id": "fed_fomc",
+                    "name": "Fed",
+                    "country": "US",
+                    "category": "central_bank",
+                },
+            }
+            new = {
+                **_item(NEW_TITLE, NEW_URL),
+                "source": {"id": "bbc", "name": "BBC", "country": "US", "category": "news_media"},
+            }
+            for items in ([old], [old, new]):
+                state = _state(items, path)
+                state["analysis"] = [
+                    {
+                        **analyze_item(item),
+                        "translated_title": item["title"],
+                        "signals": ["速率信号"],
+                    }
+                    for item in items
+                ]
+                with (
+                    patch(
+                        "tools.graph.nodes.quality._llm_market_impact",
+                        return_value={
+                            "rates_bonds": "STALE_MARKET_IMPACT_OLD_ITEM",
+                            "fx": "STALE_FX",
+                            "equities": "STALE_EQ",
+                            "commodities": "STALE_CM",
+                            "risk_appetite": "STALE_RA",
+                        },
+                    ),
+                    patch(
+                        "tools.graph.nodes.quality._llm_macro_background",
+                        return_value={
+                            "CN": "暂无最新官方动态。",
+                            "US": "STALE_MACRO_BG_OLD_ITEM",
+                            "JP": "暂无最新官方动态。",
+                        },
+                    ),
+                ):
+                    q_update = quality_gate_node(state)
+                update = build_briefing_node({**state, **q_update})
+                self.assertNotIn("STALE_MARKET_IMPACT_OLD_ITEM", update["briefing_markdown"])
+                self.assertNotIn("STALE_MACRO_BG_OLD_ITEM", update["briefing_markdown"])
+                self.assertNotIn("STALE_MARKET_IMPACT_OLD_ITEM", update["briefing"]["html"])
+                self.assertNotIn("STALE_MACRO_BG_OLD_ITEM", update["briefing"]["html"])
+                self.assertNotIn("macro_background", update["daily"])
+
+
+class WorkflowEndToEndDedupTests(unittest.TestCase):
+    def _config(self, log_path: Path, input_items: list[dict], *, media_max: int = 8) -> dict:
+        return {
+            "mode": "briefing",
+            "output_language": "zh-CN",
+            "output_format": "json",
+            "source_config": str(
+                Path(__file__).resolve().parent.parent / "sources" / "rss_sources.yaml"
+            ),
+            "max_items_per_source": 5,
+            "max_ranked_items": 20,
+            "timeout_seconds": 15,
+            "fetch_enabled": False,
+            "input_items": input_items,
+            "focus_assets": ["USD"],
+            "output_dir": None,
+            "deliver_email": False,
+            "email": {},
+            "filters": {},
+            "market_data": {"enabled": False, "provider": "yfinance"},
+            "log_path": str(log_path),
+            "graph": {
+                "temperature": 0.2,
+                "evidence_enabled": False,
+                "checkpoint_path": None,
+                "max_quality_retries": 0,
+                "research_max_items": 1,
+                "media_max_items": media_max,
+            },
+            "_skill": {"name": "EconomicNewsAnalysis", "version": "0.8.0"},
+        }
+
+    def test_all_delivered_items_skip_evidence_and_emit_single_warning(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "runtime.jsonl"
+            _delivered(path, OLD_URL)
+            config = self._config(
+                path,
+                [
+                    {
+                        "title": OLD_TITLE,
+                        "summary": "旧闻摘要内容。",
+                        "url": OLD_URL,
+                        "source_id": "fed_fomc",
+                        "source_name": "Fed",
+                        "source_country": "US",
+                        "source_category": "central_bank",
+                    }
+                ],
+            )
+            with (
+                patch("tools.graph.nodes.analysis.batch_fetch") as mock_fetch,
+                patch("tools.graph.nodes.quality._llm_market_impact") as mock_impact,
+            ):
+                result = run_workflow(config, mode="briefing")
+            mock_fetch.assert_not_called()
+            mock_impact.assert_not_called()
+            self.assertEqual(result["status"], "success")
+            self.assertEqual(result["items"], [])
+            self.assertNotIn(OLD_TITLE, result["briefing_markdown"])
+            dedup_warnings = [w for w in result["warnings"] if "已在先前投递中发送" in w]
+            self.assertEqual(len(dedup_warnings), 1)
+
+    def test_dedup_runs_before_quota_so_unseen_items_are_not_crowded_out(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "runtime.jsonl"
+            _delivered(path, OLD_URL)
+            config = self._config(
+                path,
+                [
+                    {
+                        "title": OLD_TITLE,
+                        "summary": "高分旧闻摘要，含CPI通胀与货币政策信号。",
+                        "url": OLD_URL,
+                        "source_id": "bbc_business",
+                        "source_name": "BBC Business",
+                        "source_country": "US",
+                        "source_category": "news_media",
+                        "source_tags": ["monetary_policy", "inflation"],
+                    },
+                    {
+                        "title": NEW_TITLE,
+                        "summary": "今日未发送的全新宏观新闻。",
+                        "url": NEW_URL,
+                        "source_id": "scmp_business",
+                        "source_name": "SCMP",
+                        "source_country": "CN",
+                        "source_category": "news_media",
+                    },
+                ],
+                media_max=1,
+            )
+            result = run_workflow(config, mode="briefing")
+            self.assertEqual([item["url"] for item in result["items"]], [NEW_URL])
+            self.assertNotIn(OLD_TITLE, result["briefing_markdown"])
+            self.assertIn(NEW_TITLE, result["briefing_markdown"])
+            dedup_warnings = [w for w in result["warnings"] if "已在先前投递中发送" in w]
+            self.assertEqual(len(dedup_warnings), 1)
 
 
 class HasNewItemsFailOpenTests(unittest.TestCase):
