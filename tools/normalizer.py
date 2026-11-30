@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-import hashlib
 import re
 from datetime import datetime, timezone
 from typing import Any
+
+from .item_identity import make_item_id
 
 
 def _text(value: Any) -> str:
@@ -18,7 +19,7 @@ def normalize_news_item(item: dict[str, Any]) -> dict[str, Any]:
     summary = _text(item.get("summary") or item.get("description"))
     item_id = _text(item.get("item_hash") or item.get("id"))
     if not item_id:
-        item_id = hashlib.sha256(f"{title}\n{link}".encode()).hexdigest()[:16]
+        item_id = make_item_id(title, link)
 
     tags = item.get("source_tags") or item.get("tags") or []
     if isinstance(tags, str):

@@ -1,8 +1,8 @@
 import unittest
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 from tools.normalizer import normalize_news_items
-from tools.relevance_ranker import balance_by_country, rank_items
+from tools.relevance_ranker import balance_by_country, rank_items, score_item
 
 
 def _days_ago(days: int) -> str:
@@ -137,6 +137,77 @@ class NormalizerRankerTests(unittest.TestCase):
         }
         ranked = rank_items(normalize_news_items([ja_item]))
         self.assertIn("包含当期数据或政策信号", ranked[0]["ranking_reasons"])
+
+    def test_ranking_tiebreak_compares_instants_not_strings(self):
+        # Same content, so scores tie; only the publication instant differs.
+        # "2026-06-10T01:00:00+09:00" is lexicographically larger but is the
+        # EARLIER instant (2026-06-09T16:00Z) than "2026-06-09T20:00:00Z".
+        template = {
+            "summary": "Officials kept rates unchanged for now.",
+            "source_id": "fed_press_all",
+            "source_name": "Federal Reserve",
+            "source_country": "US",
+            "source_tags": ["monetary_policy"],
+        }
+        earlier = {
+            **template,
+            "title": "Alpha daily update",
+            "published": "2026-06-10T01:00:00+09:00",
+        }
+        later = {**template, "title": "Beta daily update", "published": "2026-06-09T20:00:00Z"}
+        ranked = rank_items(normalize_news_items([earlier, later]))
+        self.assertEqual(ranked[0]["relevance_score"], ranked[1]["relevance_score"])
+        self.assertEqual(ranked[0]["title"], "Beta daily update")
+
+    def test_future_publication_gets_no_recency_bonus(self):
+        future = (datetime.now(timezone.utc) + timedelta(days=3)).isoformat()
+        item = normalize_news_items(
+            [
+                {
+                    "title": "Fed policy update",
+                    "summary": "Officials kept the policy rate unchanged.",
+                    "source_id": "fed_press_all",
+                    "source_name": "Federal Reserve",
+                    "source_country": "US",
+                    "source_tags": ["monetary_policy"],
+                    "published": future,
+                }
+            ]
+        )[0]
+        scored = score_item(item)
+        self.assertIn("发布时间异常(未来时间)", scored["ranking_reasons"])
+        self.assertNotIn("最新发布(24h内)", scored["ranking_reasons"])
+
+    def test_future_publication_loses_tiebreak_at_score_cap(self):
+        now = datetime.now(timezone.utc)
+        future = (now + timedelta(days=3)).isoformat()
+        recent = (now - timedelta(hours=2)).isoformat()
+        base = {
+            "summary": "CPI rose 3.1% year-over-year and policy rate stayed unchanged.",
+            "source_id": "fed_fomc",
+            "source_name": "Federal Reserve",
+            "source_country": "US",
+            "source_tags": ["monetary_policy", "inflation", "interest_rate", "employment"],
+        }
+        items = normalize_news_items(
+            [
+                {
+                    **base,
+                    "title": "Bogus Future Release",
+                    "url": "https://fed.gov/future",
+                    "published": future,
+                },
+                {
+                    **base,
+                    "title": "Legit Fresh Release",
+                    "url": "https://fed.gov/legit",
+                    "published": recent,
+                },
+            ]
+        )
+        ranked = rank_items(items)
+        self.assertEqual(ranked[0]["relevance_score"], ranked[1]["relevance_score"])
+        self.assertEqual(ranked[0]["title"], "Legit Fresh Release")
 
     def test_balance_by_country_caps_dominant_country(self):
         items = [

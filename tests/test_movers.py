@@ -153,6 +153,15 @@ class MoversNodeTests(unittest.TestCase):
         self.assertEqual(ids[0], "existing")
         self.assertEqual(len(ids), 2)
 
+    def test_same_story_from_two_symbols_is_merged_once(self):
+        state = self._state(
+            market_context={"snapshots": [_snap(), _snap("tsla", "Tesla", day=-7.5, week=-9.0)]},
+            items=[],
+        )
+        with patch("tools.movers.fetch_rss", return_value=([_feed_item()], None)):
+            update = movers_news_node(state)
+        self.assertEqual(len(update["items"]), 1)
+
     def test_skips_when_fetch_disabled_mode_or_flag_off(self):
         for state in (
             self._state(config={"fetch_enabled": False}),

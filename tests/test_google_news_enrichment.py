@@ -2,6 +2,8 @@ import unittest
 from unittest.mock import patch
 
 from tools.google_news_enrichment import enrich_google_news_items
+from tools.graph.nodes.fetch import google_news_resolve_node
+from tools.item_identity import make_item_id
 
 
 class _Response:
@@ -69,6 +71,78 @@ class GoogleNewsEnrichmentTests(unittest.TestCase):
         self.assertEqual(errors[0]["id"], "g1")
         self.assertEqual(errors[0]["title"], "Discovery title")
         self.assertIn("blocked", errors[0]["message"])
+
+
+class GoogleNewsResolveNodeDedupTests(unittest.TestCase):
+    """After resolution, a Google News copy and a direct-RSS copy of the
+    same article (same publisher URL) must collapse into one item."""
+
+    def _direct_item(self):
+        return {
+            "id": make_item_id("Fed holds rates", "https://publisher.example/story"),
+            "title": "Fed holds rates",
+            "url": "https://publisher.example/story",
+            "summary": "Direct feed copy.",
+            "source": {"id": "fed_fomc", "name": "Federal Reserve", "category": "central_bank"},
+        }
+
+    def _resolved_item(self):
+        return {
+            "id": "google-news-original-id",
+            "title": "Fed holds rates - Publisher",
+            "url": "https://publisher.example/story?utm_source=gn",
+            "summary": "Resolved publisher summary.",
+            "source": {"id": "publisher_publisher_example", "name": "Publisher"},
+            "discovery": {
+                "channel": "google_news",
+                "feed_source_id": "google_news_test",
+                "feed_source_name": "Google News",
+                "original_url": "https://news.google.com/item",
+                "verification_status": "verified",
+                "error": None,
+            },
+        }
+
+    def test_resolved_duplicate_of_direct_item_is_dropped(self):
+        state = {"items": [self._direct_item(), self._resolved_item()], "config": {}}
+        with patch(
+            "tools.graph.nodes.fetch.enrich_google_news_items",
+            side_effect=lambda items, ct, rt: (items, []),
+        ):
+            update = google_news_resolve_node(state)
+        self.assertEqual(len(update["items"]), 1)
+        self.assertEqual(update["items"][0]["id"], self._direct_item()["id"])
+
+    def test_direct_item_wins_when_resolved_google_item_comes_first(self):
+        state = {"items": [self._resolved_item(), self._direct_item()], "config": {}}
+        with patch(
+            "tools.graph.nodes.fetch.enrich_google_news_items",
+            side_effect=lambda items, ct, rt: (items, []),
+        ):
+            update = google_news_resolve_node(state)
+        self.assertEqual(len(update["items"]), 1)
+        self.assertEqual(update["items"][0]["id"], self._direct_item()["id"])
+        self.assertEqual(update["items"][0]["source"]["id"], "fed_fomc")
+        self.assertEqual(update["items"][0]["source"]["category"], "central_bank")
+        self.assertEqual(update["items"][0]["title"], "Fed holds rates")
+
+    def test_two_resolutions_to_same_url_collapse(self):
+        first = self._resolved_item()
+        second = {**self._resolved_item(), "id": "another-gn-id"}
+        state = {"items": [first, second], "config": {}}
+        with patch(
+            "tools.graph.nodes.fetch.enrich_google_news_items",
+            side_effect=lambda items, ct, rt: (items, []),
+        ):
+            update = google_news_resolve_node(state)
+        self.assertEqual(len(update["items"]), 1)
+        # The surviving copy carries an id recomputed from its final URL.
+        self.assertEqual(
+            update["items"][0]["id"],
+            make_item_id(
+                "Fed holds rates - Publisher", "https://publisher.example/story?utm_source=gn"
+            ),
+        )
 
 
 if __name__ == "__main__":

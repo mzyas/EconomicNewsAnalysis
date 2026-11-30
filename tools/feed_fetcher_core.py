@@ -17,8 +17,9 @@ from __future__ import annotations
 
 import argparse
 import gzip
-import hashlib
 import json
+import logging
+import re
 import sys
 import time
 import urllib.error
@@ -26,9 +27,14 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 import yaml
+
+from .item_identity import make_item_id
+
+logger = logging.getLogger(__name__)
 
 # ── data model ──────────────────────────────────────────────────────────────
 
@@ -103,28 +109,97 @@ def _get_link(el: ET.Element) -> str:
     return ""
 
 
+# Timezone abbreviations missing from Python stdlib ``email.utils._parsedate_tz``
+# (which only resolves GMT/UTC and North American abbreviations and silently
+# returns naive datetimes for everything else).
+_TZ_ABBREV_OFFSETS: dict[str, str] = {
+    "JST": "+0900",
+    "KST": "+0900",
+    "HKT": "+0800",
+    "SGT": "+0800",
+    "BJT": "+0800",
+    "BST": "+0100",
+    "WET": "+0000",
+    "WEST": "+0100",
+    "CET": "+0100",
+    "CEST": "+0200",
+    "EET": "+0200",
+    "EEST": "+0300",
+    "IST": "+0530",
+    "AEST": "+1000",
+    "AEDT": "+1100",
+    "NZST": "+1200",
+    "NZDT": "+1300",
+}
+_STDLIB_TZ_ABBREVS = frozenset(
+    {"GMT", "UTC", "UT", "Z", "EST", "EDT", "CST", "CDT", "MST", "MDT", "PST", "PDT"}
+)
+_TRAILING_TZ_ABBREV_RE = re.compile(r"\s+([A-Za-z]{2,5})$")
+_ISO_FRAC_RE = re.compile(r"(T\d{2}:\d{2}:\d{2})\.(\d+)")
+
+# Formats tried after the RFC 2822 / ISO 8601 parsers, for feeds that emit
+# neither (kept from the previous implementation for compatibility).
+_LEGACY_DATE_FORMATS = (
+    "%d %b %Y %H:%M:%S %z",
+    "%Y-%m-%d %H:%M:%S",
+    "%Y-%m-%d",
+)
+
+
 def _parse_pubdate(raw: str) -> str:
-    """Try to parse various date formats and return ISO 8601."""
-    formats = [
-        "%a, %d %b %Y %H:%M:%S %z",  # RFC 2822
-        "%a, %d %b %Y %H:%M:%S %Z",
-        "%d %b %Y %H:%M:%S %Z",  # PBoC: "4 Jun 2026 16:00:00 GMT"
-        "%d %b %Y %H:%M:%S %z",
-        "%Y-%m-%dT%H:%M:%S%z",  # ISO 8601
-        "%Y-%m-%dT%H:%M:%SZ",
-        "%Y-%m-%dT%H:%M:%S",
-        "%Y-%m-%d %H:%M:%S",
-        "%Y-%m-%d",
-    ]
-    for fmt in formats:
+    """Parse a feed date and return it normalized to UTC ISO 8601.
+
+    RFC 2822 dates go through ``email.utils.parsedate_to_datetime`` with
+    regional timezone abbreviations mapped to numeric offsets (stdlib drops
+    non-US abbreviations like JST/BST/CET into naive datetimes); ISO 8601 goes
+    through ``datetime.fromisoformat``, normalized for fractional seconds across
+    Python 3.10+. Every successful result is converted with ``astimezone(utc)``
+    so downstream sorting compares a single offset. Unparseable values or
+    unrecognized timezone abbreviations are returned unchanged with a warning.
+    """
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    rfc_text = text
+    unknown_tz_abbrev = False
+    tz_match = _TRAILING_TZ_ABBREV_RE.search(text)
+    if tz_match:
+        abbrev = tz_match.group(1).upper()
+        if abbrev in _TZ_ABBREV_OFFSETS:
+            rfc_text = text[: tz_match.start()] + " " + _TZ_ABBREV_OFFSETS[abbrev]
+        elif abbrev not in _STDLIB_TZ_ABBREVS:
+            unknown_tz_abbrev = True
+    dt: datetime | None = None
+    try:
+        dt = parsedate_to_datetime(rfc_text)
+    except (TypeError, ValueError, OverflowError, IndexError):
+        dt = None
+    if dt is not None and dt.tzinfo is None and unknown_tz_abbrev:
+        logger.warning("could not parse timezone in publication date: %r", text)
+        return text
+    if dt is None:
+        candidate = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
+        candidate = _ISO_FRAC_RE.sub(
+            lambda match: f"{match.group(1)}.{match.group(2).ljust(6, '0')[:6]}",
+            candidate,
+        )
         try:
-            dt = datetime.strptime(raw.strip(), fmt)
-            if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=timezone.utc)
-            return dt.isoformat()
+            dt = datetime.fromisoformat(candidate)
         except ValueError:
-            continue
-    return raw.strip()
+            dt = None
+    if dt is None:
+        for fmt in _LEGACY_DATE_FORMATS:
+            try:
+                dt = datetime.strptime(text, fmt)
+                break
+            except ValueError:
+                continue
+    if dt is None:
+        logger.warning("could not parse publication date: %r", text)
+        return text
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc).isoformat()
 
 
 def _clean_html(raw: str) -> str:
@@ -214,7 +289,7 @@ def _parse_feed_entry(el: ET.Element, source: Source, now: str) -> FeedItem | No
     if link and link.startswith("www."):
         link = "https://" + link
 
-    item_hash = hashlib.md5((title + (link or "")).encode()).hexdigest()[:12]
+    item_hash = make_item_id(title, link or "")
 
     return FeedItem(
         source_id=source.id,
@@ -292,7 +367,7 @@ def _worldbank_item(doc: dict, source: Source, now: str) -> FeedItem | None:
     else:
         published = ""
 
-    item_hash = hashlib.md5((title + url).encode()).hexdigest()[:12]
+    item_hash = make_item_id(title, url)
 
     return FeedItem(
         source_id=source.id,

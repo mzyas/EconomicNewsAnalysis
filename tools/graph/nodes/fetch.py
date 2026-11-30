@@ -6,7 +6,8 @@ import logging
 from typing import Any
 
 from ...feed_fetcher import fetch_from_config, source_inventory
-from ...google_news_enrichment import enrich_google_news_items
+from ...google_news_enrichment import enrich_google_news_items, is_google_discovery
+from ...item_identity import make_item_id, normalize_url
 from ...market_data import build_market_context
 from ...movers import fetch_mover_items, movers_enabled
 from ...normalizer import normalize_news_items
@@ -133,7 +134,14 @@ def movers_news_node(state: dict[str, Any]) -> dict[str, Any]:
 
     items = list(state.get("items", []))
     seen = {str(item.get("id", "")) for item in items}
-    new_items = [item for item in mover_items if item["id"] not in seen]
+    new_items: list[dict[str, Any]] = []
+    for item in mover_items:
+        if item["id"] in seen:
+            continue
+        # Update ``seen`` as items are accepted: the same story hit by two
+        # different mover symbols must only be merged once.
+        seen.add(str(item["id"]))
+        new_items.append(item)
     update: dict[str, Any] = {"items": items + new_items, "_phase": "movers_fetched"}
     if errors:
         update["errors"] = _append_errors(state, errors)
@@ -160,10 +168,58 @@ def google_news_resolve_node(state: dict[str, Any]) -> dict[str, Any]:
             ),
         }
     return {
-        "items": resolved,
+        "items": _dedup_resolved_items(resolved),
         "_phase": "google_resolved",
         "errors": _append_errors(state, errors),
     }
+
+
+def _dedup_resolved_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drop duplicates created by Google News resolution.
+
+    Resolution replaces a discovery link with the publisher ``final_url``
+    but historically left ``id`` untouched, so the same article fetched
+    both via Google News and via a direct RSS feed survived twice. Resolved
+    items get a fresh id from their final URL, and the whole list is then
+    deduplicated by id and by normalized URL. Direct (non-discovery) items
+    take precedence over Google News discovery items regardless of feed order.
+    """
+    index_by_id: dict[str, int] = {}
+    index_by_url: dict[str, int] = {}
+    unique: list[dict[str, Any]] = []
+    for item in items:
+        if (
+            is_google_discovery(item)
+            and item.get("discovery", {}).get("verification_status") == "verified"
+        ):
+            item = {
+                **item,
+                "id": make_item_id(str(item.get("title", "")), str(item.get("url", ""))),
+            }
+        item_id = str(item.get("id", ""))
+        url_key = normalize_url(str(item.get("url", "")))
+        existing_idx = (
+            index_by_id.get(item_id)
+            if item_id and item_id in index_by_id
+            else index_by_url.get(url_key)
+            if url_key and url_key in index_by_url
+            else None
+        )
+        if existing_idx is not None:
+            if is_google_discovery(unique[existing_idx]) and not is_google_discovery(item):
+                unique[existing_idx] = item
+                if item_id:
+                    index_by_id[item_id] = existing_idx
+                if url_key:
+                    index_by_url[url_key] = existing_idx
+            continue
+        idx = len(unique)
+        if item_id:
+            index_by_id[item_id] = idx
+        if url_key:
+            index_by_url[url_key] = idx
+        unique.append(item)
+    return unique
 
 
 def list_sources_node(state: dict[str, Any]) -> dict[str, Any]:

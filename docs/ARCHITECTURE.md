@@ -251,7 +251,7 @@ def build_workflow(checkpoint_path=None, saver=None):
 | `_after_load_config` | `state.mode` | `check` → check_log / `list-sources` → list_sources / 默认 → fetch_market_data |
 | `_after_market_data` | 始终 | 始终 → trend_table（所有模式均先过趋势表）|
 | `_after_trend_table` | `state.mode` | `trend` → write_outputs / 其他 → fetch_feeds |
-| `_after_rank` | `state.mode` | `fetch` → END / 其他 → collect_evidence |
+| `_after_rank` | `state.mode` + `ranked_items` | `fetch` → END / `briefing`·`deliver` 且全被去重清空 → build_briefing / 其他 → collect_evidence |
 | `_after_analyze` | `state.mode` | `analyze` → END / 其他 → quality_gate |
 | `_should_retry_or_downgrade` | `_run_budget.degraded` + `_quality_gate.passed` + `_retry_count` | 预算已降级 → build_briefing（降级）/ 通过 → build_briefing / 可重试 → collect_evidence / 超限 → build_briefing（降级） |
 | `_should_deliver` | `state.mode` + `config.deliver_email` | `deliver` → deliver_email / `trend`+deliver_email → deliver_email / 其他 → write_run_log |
@@ -864,7 +864,7 @@ workflows:
 **质量门控**：`trend` mode 不经过质量门；`briefing`/`deliver` mode 经过质量门，不通过时先重试、超限后降级
 继续——**不会阻断投递**，`pipeline_status` 记为 `partial_success`，简报里带「部分成功」提示（见 §5）。
 
-**去重逻辑**：`write_run_log_node` 将本次新闻条目的 URL 列表写入 `item_urls` 字段。下次运行时对比，若全部重复则跳过简报区，仅发趋势表。
+**去重逻辑**：`write_run_log_node` 将本次保留条目的 URL 列表写入 `item_urls` 字段。后续 `briefing`/`deliver` 运行时，`read_entries` 会跳过 `stage_checkpoint_summary` 等辅助记录与坏行，`read_recent_delivery_urls` 聚合最近 5 次成功发送了非空新闻的投递（忽略 `trend`、失败运行、`failure_notification` 与空新闻邮件）的规范化 `item_urls`；`rank_items_node` 在排序配额前按单条粒度剔除已投递条目（全部剔除时跳过取证/LLM 分析直达 `build_briefing`），`build_briefing_node` 与 `deliver_email_node` 保留同源兜底检查，若最终无新新闻则跳过邮件中的简报区，仅发趋势表。
 
 ---
 

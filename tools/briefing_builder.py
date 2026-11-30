@@ -3,21 +3,34 @@
 from __future__ import annotations
 
 import re
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from html import escape
 from typing import Any
 
 from .email_render import _importance_label, _truncate_signal
-from .relevance_ranker import _parse_dt
+from .relevance_ranker import FUTURE_TOLERANCE, _parse_dt
+
+JST = timezone(timedelta(hours=9))
 
 
 def _freshness_label(published_at: Any, now: datetime | None = None) -> str:
-    """Short zh-CN recency label for a news item ('' when date is unknown)."""
+    """Short zh-CN recency label for a news item ('' when date is unknown).
+
+    Ages are counted in JST calendar days so the label agrees with the
+    JST report date in the email subject (previously UTC days were used,
+    which disagreed across the UTC midnight boundary). Timestamps beyond
+    ``FUTURE_TOLERANCE`` in the future get no label, while minor clock
+    skew within tolerance across JST midnight counts as ``"今天"``.
+    """
     dt = _parse_dt(published_at)
     if dt is None:
         return ""
     now = now or datetime.now(timezone.utc)
-    age = (now - dt).days
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    if dt - now > FUTURE_TOLERANCE:
+        return ""
+    age = (now.astimezone(JST).date() - dt.astimezone(JST).date()).days
     if age <= 0:
         return "今天"
     if age == 1:
@@ -28,7 +41,7 @@ def _freshness_label(published_at: Any, now: datetime | None = None) -> str:
         return f"{age // 7}周前"
     if age < 365:
         return f"{age // 30}个月前"
-    return dt.strftime("%Y-%m-%d")
+    return dt.astimezone(JST).strftime("%Y-%m-%d")
 
 
 SEPARATOR = "*********************"

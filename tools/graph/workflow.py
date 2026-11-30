@@ -70,9 +70,15 @@ def _after_load_config(state: dict[str, Any]) -> str:
 
 
 def _after_rank(state: dict[str, Any]) -> str:
-    """``fetch`` ends after ranking; ``trend`` should never reach here;
-    every other mode needs evidence."""
-    return "end_after_rank" if state.get("mode") == "fetch" else "collect_evidence"
+    """``fetch`` ends after ranking; empty ``briefing``/``deliver`` runs
+    (e.g. every item filtered as already delivered) skip evidence/LLM/gate
+    and go straight to ``build_briefing``."""
+    mode = state.get("mode")
+    if mode == "fetch":
+        return "end_after_rank"
+    if mode in {"briefing", "deliver"} and not (state.get("ranked_items") or state.get("items")):
+        return "build_briefing"
+    return "collect_evidence"
 
 
 def _after_analyze(state: dict[str, Any]) -> str:
@@ -192,6 +198,7 @@ def _add_edges(workflow: Any) -> None:
         _after_rank,
         {
             "end_after_rank": END,
+            "build_briefing": "build_briefing",
             "collect_evidence": "collect_evidence",
         },
     )

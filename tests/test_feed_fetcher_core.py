@@ -7,7 +7,6 @@ functions can be restructured without changing what they do.
 
 import contextlib
 import gzip
-import hashlib
 import io
 import json
 import sys
@@ -25,6 +24,7 @@ from tools.feed_fetcher_core import (
     fetch_worldbank_api,
     main,
 )
+from tools.item_identity import make_item_id
 
 URLOPEN = "tools.feed_fetcher_core.urllib.request.urlopen"
 
@@ -83,7 +83,7 @@ class FetchRssTests(unittest.TestCase):
             ("s1", "Source One", "Fed holds", "https://x/a", "Rates steady"),
         )
         self.assertEqual(item.published, "2026-06-04T16:00:00+00:00")
-        self.assertEqual(item.item_hash, hashlib.md5(b"Fed holdshttps://x/a").hexdigest()[:12])
+        self.assertEqual(item.item_hash, make_item_id("Fed holds", "https://x/a"))
         self.assertEqual(
             (item.source_tags, item.source_country, item.source_language, item.source_category),
             (["rates"], "US", "en", "official"),
@@ -289,7 +289,7 @@ class FetchWorldBankTests(unittest.TestCase):
         self.assertEqual(
             (item.source_tags, item.source_language, item.source_category), (["wb"], "en", "mdb")
         )
-        expected = hashlib.md5(("Press one" + WB_DOCS["d1"]["url"]).encode()).hexdigest()[:12]
+        expected = make_item_id("Press one", WB_DOCS["d1"]["url"])
         self.assertEqual(item.item_hash, expected)
         self.assertTrue(item.fetched_at.endswith("+00:00"))
 

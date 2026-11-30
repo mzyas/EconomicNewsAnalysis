@@ -1,7 +1,13 @@
 import unittest
+from datetime import datetime, timezone
 
 from tools.analyzer import analyze_item
-from tools.briefing_builder import SEPARATOR, build_daily_briefing, build_daily_briefing_html
+from tools.briefing_builder import (
+    SEPARATOR,
+    _freshness_label,
+    build_daily_briefing,
+    build_daily_briefing_html,
+)
 from tools.normalizer import normalize_news_item
 from tools.relevance_ranker import score_item
 
@@ -430,6 +436,35 @@ class AnalysisBriefingTests(unittest.TestCase):
         self.assertIn("英国", report)
         self.assertIn("[Google News 发现链接](https://news.google.com/example)", report)
         self.assertNotIn("[发布页](https://news.google.com/example)", report)
+
+
+class FreshnessLabelTests(unittest.TestCase):
+    """Labels count JST calendar days, matching the email's report date."""
+
+    NOW = datetime(2026, 6, 10, 16, 30, tzinfo=timezone.utc)  # 2026-06-11 01:30 JST
+
+    def test_same_jst_day_is_today(self):
+        # 2026-06-11 01:00 JST — same JST calendar day as NOW.
+        self.assertEqual(_freshness_label("2026-06-10T16:00:00+00:00", self.NOW), "今天")
+
+    def test_previous_jst_day_is_yesterday_even_within_24h(self):
+        # 2026-06-10 23:00 JST — only 2.5h before NOW but the previous JST day.
+        self.assertEqual(_freshness_label("2026-06-10T14:00:00+00:00", self.NOW), "昨天")
+
+    def test_future_publication_gets_no_label(self):
+        self.assertEqual(_freshness_label("2026-06-12T00:00:00+00:00", self.NOW), "")
+
+    def test_same_jst_day_beyond_future_tolerance_gets_no_label(self):
+        # 2026-06-11 23:00 JST — same JST calendar day as NOW (01:30 JST), +21.5h future.
+        self.assertEqual(_freshness_label("2026-06-11T14:00:00+00:00", self.NOW), "")
+
+    def test_minor_clock_skew_across_jst_midnight_is_today(self):
+        # 2026-06-10 23:55 JST vs 2026-06-11 00:05 JST (+10m skew, within 1h tolerance).
+        late_now = datetime(2026, 6, 10, 14, 55, tzinfo=timezone.utc)
+        self.assertEqual(_freshness_label("2026-06-10T15:05:00+00:00", late_now), "今天")
+
+    def test_unknown_date_gets_no_label(self):
+        self.assertEqual(_freshness_label("not-a-date", self.NOW), "")
 
 
 if __name__ == "__main__":

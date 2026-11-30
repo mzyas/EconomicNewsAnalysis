@@ -4,13 +4,12 @@ from __future__ import annotations
 
 import logging
 from functools import partial
-from pathlib import Path
 from typing import Any, NamedTuple
 
+from ...dedup import delivered_url_set, item_log_key
 from ...delivery_trace import effective_delivery_config
 from ...email_delivery import send_email
 from ...email_render import build_combined_email_html, md_to_html, md_to_plain
-from ...run_log import read_last_entry
 from ._artifacts import (
     _has_valid_html,
     _has_valid_markdown,
@@ -96,21 +95,34 @@ def _skip_delivery_update(
 def _has_new_items(
     state: dict[str, Any], config: dict[str, Any], mode: str, warnings: list[str]
 ) -> bool:
-    """False when every item was already sent in the previous run (appends a warning)."""
+    """False when every item was already sent by a recent delivery.
+
+    The comparison is per item against the aggregated ``item_urls`` of the
+    last few successful deliveries (see ``read_recent_delivery_urls``), so a
+    single new item no longer re-sends as "new" a briefing whose other items
+    were all delivered before — and an intervening trend/failed run cannot
+    erase the delivery record.
+
+    On the normal graph path the briefing node has already applied
+    :func:`filter_previously_delivered` and written the kept items back to
+    state, so this sees only new items; it remains as the final check for
+    any path that reaches delivery without that filter.
+    """
     items = list(state.get("ranked_items") or state.get("items") or [])
-    has_new_items = bool(items)
-    if has_new_items and mode != "trend":
-        log_path = config.get("log_path")
-        if log_path:
-            last_entry = read_last_entry(Path(log_path))
-            if last_entry and last_entry.get("item_urls"):
-                prev_urls = set(last_entry.get("item_urls", []))
-                cur_urls = {i.get("url") or i.get("link") or i.get("id", "") for i in items}
-                cur_urls.discard("")
-                if cur_urls and cur_urls <= prev_urls:
-                    has_new_items = False
-                    warnings.append("所有新闻条目已在上一轮发送，跳过简报区。")
-    return has_new_items
+    if not items or mode == "trend":
+        return bool(items)
+    prev_urls = delivered_url_set(config)
+    if not prev_urls:
+        return True
+    new_items = [item for item in items if item_log_key(item) not in prev_urls]
+    if not new_items:
+        warnings.append("所有新闻条目已在先前投递中发送，跳过简报区。")
+        return False
+    if len(new_items) < len(items):
+        warnings.append(
+            f"本轮 {len(items)} 条新闻中 {len(items) - len(new_items)} 条已在先前投递中发送。"
+        )
+    return True
 
 
 class _ComposedEmail(NamedTuple):
