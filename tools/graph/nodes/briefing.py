@@ -16,6 +16,7 @@ from ._artifacts import (
     _pipeline_status,
 )
 from ._common import _append_errors
+from .delivery import filter_previously_delivered
 from .quality import _derive_mainlines, _market_impact_from_items
 
 logger = logging.getLogger(__name__)
@@ -23,8 +24,25 @@ logger = logging.getLogger(__name__)
 
 def _build_briefing_unbudgeted(state: dict[str, Any]) -> dict[str, Any]:
     """Compose the daily briefing markdown + html from items + analyses."""
-    items = list(state.get("ranked_items") or state.get("items") or [])
+    config = state.get("config", {}) or {}
+    warnings = list(state.get("warnings", []))
+    # Cross-run dedup runs here, before the briefing body is composed, so
+    # items a recent delivery already sent never enter the report at all.
+    # The kept items are written back to state in the update below, so the
+    # delivery node's own check sees the same filtered list and reaches
+    # the same conclusion without repeating the warning.
+    items, removed = filter_previously_delivered(
+        list(state.get("ranked_items") or state.get("items") or []),
+        config,
+        state.get("mode", ""),
+    )
     analyses = list(state.get("analysis", []))
+    if removed:
+        kept_ids = {str(item.get("id", "")) for item in items}
+        analyses = [
+            analysis for analysis in analyses if str(analysis.get("news_item_id", "")) in kept_ids
+        ]
+        warnings.append(f"本轮 {removed + len(items)} 条新闻中 {removed} 条已在先前投递中发送。")
     daily = state.get("daily", {}) or {}
     market_impact = daily.get("market_impact")
     daily_mainlines = daily.get("mainlines")
@@ -68,7 +86,6 @@ def _build_briefing_unbudgeted(state: dict[str, Any]) -> dict[str, Any]:
         state,
         has_content=_has_valid_markdown(markdown) or _has_valid_html(html),
     )
-    warnings = list(state.get("warnings", []))
     if pipeline_status == "partial_success":
         notice_md, notice_html, warning = _partial_report_notice(state)
         markdown = notice_md + "\n\n" + markdown
@@ -76,7 +93,7 @@ def _build_briefing_unbudgeted(state: dict[str, Any]) -> dict[str, Any]:
         if warning not in warnings:
             warnings.append(warning)
 
-    return {
+    update: dict[str, Any] = {
         "briefing_markdown": markdown,
         "briefing": {"markdown": markdown, "html": html},
         "mainlines": list(daily_mainlines or []),
@@ -90,6 +107,16 @@ def _build_briefing_unbudgeted(state: dict[str, Any]) -> dict[str, Any]:
         "warnings": warnings,
         "_phase": "briefed",
     }
+    if removed:
+        # Publish the filtered list under every item key the state carries:
+        # downstream readers use ``ranked_items or items``, so updating only
+        # one would let an empty filtered list fall through to the
+        # unfiltered one and resurrect the removed items.
+        for key in ("ranked_items", "items"):
+            if state.get(key):
+                update[key] = items
+        update["analysis"] = analyses
+    return update
 
 
 def build_briefing_node(state: dict[str, Any]) -> dict[str, Any]:

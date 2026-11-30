@@ -101,6 +101,35 @@ def _item_log_key(item: dict[str, Any]) -> str:
     return normalize_url(str(item.get("url") or item.get("link") or item.get("id") or ""))
 
 
+def filter_previously_delivered(
+    items: list[dict[str, Any]], config: dict[str, Any], mode: str
+) -> tuple[list[dict[str, Any]], int]:
+    """Split off items that a recent successful delivery already sent.
+
+    Returns ``(kept_items, removed_count)`` using the same aggregated
+    delivery history and the same per-item log key as :func:`_has_new_items`.
+    The briefing node applies this before composing the briefing body so
+    previously sent items never enter the report at all.
+
+    Fail-open: a missing or unreadable log keeps every item — cross-run
+    dedup must never take down briefing generation.
+    """
+    if not items or mode == "trend":
+        return list(items), 0
+    log_path = config.get("log_path")
+    if not log_path:
+        return list(items), 0
+    try:
+        prev_urls = {normalize_url(url) for url in read_recent_delivery_urls(Path(log_path))}
+    except (OSError, ValueError) as exc:
+        logger.warning("cross-run dedup history unreadable (%s); keeping all items", exc)
+        return list(items), 0
+    if not prev_urls:
+        return list(items), 0
+    kept = [item for item in items if _item_log_key(item) not in prev_urls]
+    return kept, len(items) - len(kept)
+
+
 def _has_new_items(
     state: dict[str, Any], config: dict[str, Any], mode: str, warnings: list[str]
 ) -> bool:
@@ -111,6 +140,11 @@ def _has_new_items(
     single new item no longer re-sends as "new" a briefing whose other items
     were all delivered before — and an intervening trend/failed run cannot
     erase the delivery record.
+
+    On the normal graph path the briefing node has already applied
+    :func:`filter_previously_delivered` and written the kept items back to
+    state, so this sees only new items; it remains as the final check for
+    any path that reaches delivery without that filter.
     """
     items = list(state.get("ranked_items") or state.get("items") or [])
     if not items or mode == "trend":
