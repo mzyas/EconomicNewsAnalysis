@@ -7,6 +7,17 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+# Record types that share the run-log file but are not run entries. Readers
+# that look for "the last run" must skip them: a checkpoint summary carries
+# neither ``item_urls`` nor ``fetched_at``/``started_at``, so treating it as
+# the last entry silently disables cross-run dedup and the fetch window.
+AUXILIARY_RECORD_TYPES = frozenset({"stage_checkpoint_summary"})
+
+# How many past successful deliveries contribute their ``item_urls`` to the
+# cross-run dedup set. Aggregating several runs keeps dedup working even
+# when an individual briefing sent only a subset of the fetched items.
+DELIVERY_URL_HISTORY = 5
+
 
 def append_log(path: Path, entry: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -14,15 +25,45 @@ def append_log(path: Path, entry: dict[str, Any]) -> None:
         handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 
-def read_last_entry(path: Path) -> dict[str, Any] | None:
+def read_entries(path: Path) -> list[dict[str, Any]]:
+    """All run entries in file order, with auxiliary records filtered out."""
     if not path.exists():
-        return None
-    last: dict[str, Any] | None = None
+        return []
+    entries: list[dict[str, Any]] = []
     with path.open(encoding="utf-8") as handle:
         for line in handle:
-            if line.strip():
-                last = json.loads(line)
-    return last
+            if not line.strip():
+                continue
+            entry = json.loads(line)
+            if entry.get("record_type") in AUXILIARY_RECORD_TYPES:
+                continue
+            entries.append(entry)
+    return entries
+
+
+def read_last_entry(path: Path) -> dict[str, Any] | None:
+    """The most recent run entry, skipping auxiliary records such as
+    ``stage_checkpoint_summary`` lines appended after the main entry."""
+    entries = read_entries(path)
+    return entries[-1] if entries else None
+
+
+def read_recent_delivery_urls(path: Path, limit: int = DELIVERY_URL_HISTORY) -> set[str]:
+    """Aggregate ``item_urls`` from the most recent successful deliveries.
+
+    Only entries that actually sent email count: a ``trend`` run or a failed
+    run must not overwrite the record of what subscribers already received.
+    """
+    urls: set[str] = set()
+    deliveries = 0
+    for entry in reversed(read_entries(path)):
+        if deliveries >= limit:
+            break
+        if not entry.get("email_sent") or entry.get("mode") == "trend":
+            continue
+        deliveries += 1
+        urls.update(str(url) for url in entry.get("item_urls") or [] if url)
+    return urls
 
 
 def evaluate_fetch_window(
