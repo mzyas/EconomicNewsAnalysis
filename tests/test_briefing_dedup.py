@@ -11,8 +11,9 @@ import unittest
 from pathlib import Path
 
 from tools.analyzer import analyze_item
+from tools.dedup import filter_previously_delivered
 from tools.graph.nodes import build_briefing_node
-from tools.graph.nodes.delivery import _has_new_items, filter_previously_delivered
+from tools.graph.nodes.delivery import _has_new_items
 from tools.normalizer import normalize_news_item
 from tools.run_log import append_log
 
@@ -157,6 +158,19 @@ class BriefingNodeDedupTests(unittest.TestCase):
             warnings = list(merged["warnings"])
             self.assertTrue(_has_new_items(merged, {"log_path": str(path)}, "deliver", warnings))
             self.assertEqual(warnings, list(merged["warnings"]))
+
+
+class HasNewItemsFailOpenTests(unittest.TestCase):
+    def test_corrupt_log_counts_everything_as_new(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "runtime.jsonl"
+            path.write_text("this is not json\n", encoding="utf-8")
+            state = _state([_item(OLD_TITLE, OLD_URL)], path)
+            warnings: list[str] = []
+            # Same fail-open contract as the briefing-time filter: an
+            # unreadable history is treated as no history, not an error.
+            self.assertTrue(_has_new_items(state, {"log_path": str(path)}, "deliver", warnings))
+            self.assertEqual(warnings, [])
 
 
 if __name__ == "__main__":

@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from ...briefing_builder import SEPARATOR, build_daily_briefing, build_daily_briefing_html
+from ...dedup import filter_previously_delivered
 from ...markdown_writer import write_markdown_artifact
 from ...trend_table import build_trend_rows, render_html, render_markdown
 from ._artifacts import (
@@ -16,7 +17,6 @@ from ._artifacts import (
     _pipeline_status,
 )
 from ._common import _append_errors
-from .delivery import filter_previously_delivered
 from .quality import _derive_mainlines, _market_impact_from_items
 
 logger = logging.getLogger(__name__)

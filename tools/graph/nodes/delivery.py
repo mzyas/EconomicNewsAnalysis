@@ -4,14 +4,12 @@ from __future__ import annotations
 
 import logging
 from functools import partial
-from pathlib import Path
 from typing import Any, NamedTuple
 
+from ...dedup import delivered_url_set, item_log_key
 from ...delivery_trace import effective_delivery_config
 from ...email_delivery import send_email
 from ...email_render import build_combined_email_html, md_to_html, md_to_plain
-from ...item_identity import normalize_url
-from ...run_log import read_recent_delivery_urls
 from ._artifacts import (
     _has_valid_html,
     _has_valid_markdown,
@@ -94,42 +92,6 @@ def _skip_delivery_update(
     return None
 
 
-def _item_log_key(item: dict[str, Any]) -> str:
-    """The identity under which an item is recorded in the run log,
-    normalized so tracking parameters or a trailing slash added by one
-    run do not defeat the cross-run comparison."""
-    return normalize_url(str(item.get("url") or item.get("link") or item.get("id") or ""))
-
-
-def filter_previously_delivered(
-    items: list[dict[str, Any]], config: dict[str, Any], mode: str
-) -> tuple[list[dict[str, Any]], int]:
-    """Split off items that a recent successful delivery already sent.
-
-    Returns ``(kept_items, removed_count)`` using the same aggregated
-    delivery history and the same per-item log key as :func:`_has_new_items`.
-    The briefing node applies this before composing the briefing body so
-    previously sent items never enter the report at all.
-
-    Fail-open: a missing or unreadable log keeps every item — cross-run
-    dedup must never take down briefing generation.
-    """
-    if not items or mode == "trend":
-        return list(items), 0
-    log_path = config.get("log_path")
-    if not log_path:
-        return list(items), 0
-    try:
-        prev_urls = {normalize_url(url) for url in read_recent_delivery_urls(Path(log_path))}
-    except (OSError, ValueError) as exc:
-        logger.warning("cross-run dedup history unreadable (%s); keeping all items", exc)
-        return list(items), 0
-    if not prev_urls:
-        return list(items), 0
-    kept = [item for item in items if _item_log_key(item) not in prev_urls]
-    return kept, len(items) - len(kept)
-
-
 def _has_new_items(
     state: dict[str, Any], config: dict[str, Any], mode: str, warnings: list[str]
 ) -> bool:
@@ -149,13 +111,10 @@ def _has_new_items(
     items = list(state.get("ranked_items") or state.get("items") or [])
     if not items or mode == "trend":
         return bool(items)
-    log_path = config.get("log_path")
-    if not log_path:
-        return True
-    prev_urls = {normalize_url(url) for url in read_recent_delivery_urls(Path(log_path))}
+    prev_urls = delivered_url_set(config)
     if not prev_urls:
         return True
-    new_items = [item for item in items if _item_log_key(item) not in prev_urls]
+    new_items = [item for item in items if item_log_key(item) not in prev_urls]
     if not new_items:
         warnings.append("所有新闻条目已在先前投递中发送，跳过简报区。")
         return False
