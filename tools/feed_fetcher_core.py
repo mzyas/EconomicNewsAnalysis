@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import argparse
 import gzip
-import hashlib
 import json
 import sys
 import time
@@ -29,6 +28,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import yaml
+
+from .item_identity import make_item_id
 
 # ── data model ──────────────────────────────────────────────────────────────
 
@@ -214,7 +215,7 @@ def _parse_feed_entry(el: ET.Element, source: Source, now: str) -> FeedItem | No
     if link and link.startswith("www."):
         link = "https://" + link
 
-    item_hash = hashlib.md5((title + (link or "")).encode()).hexdigest()[:12]
+    item_hash = make_item_id(title, link or "")
 
     return FeedItem(
         source_id=source.id,
@@ -292,7 +293,7 @@ def _worldbank_item(doc: dict, source: Source, now: str) -> FeedItem | None:
     else:
         published = ""
 
-    item_hash = hashlib.md5((title + url).encode()).hexdigest()[:12]
+    item_hash = make_item_id(title, url)
 
     return FeedItem(
         source_id=source.id,

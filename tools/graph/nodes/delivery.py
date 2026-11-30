@@ -10,6 +10,7 @@ from typing import Any, NamedTuple
 from ...delivery_trace import effective_delivery_config
 from ...email_delivery import send_email
 from ...email_render import build_combined_email_html, md_to_html, md_to_plain
+from ...item_identity import normalize_url
 from ...run_log import read_recent_delivery_urls
 from ._artifacts import (
     _has_valid_html,
@@ -94,8 +95,10 @@ def _skip_delivery_update(
 
 
 def _item_log_key(item: dict[str, Any]) -> str:
-    """The identity under which an item is recorded in the run log."""
-    return str(item.get("url") or item.get("link") or item.get("id") or "")
+    """The identity under which an item is recorded in the run log,
+    normalized so tracking parameters or a trailing slash added by one
+    run do not defeat the cross-run comparison."""
+    return normalize_url(str(item.get("url") or item.get("link") or item.get("id") or ""))
 
 
 def _has_new_items(
@@ -115,7 +118,7 @@ def _has_new_items(
     log_path = config.get("log_path")
     if not log_path:
         return True
-    prev_urls = read_recent_delivery_urls(Path(log_path))
+    prev_urls = {normalize_url(url) for url in read_recent_delivery_urls(Path(log_path))}
     if not prev_urls:
         return True
     new_items = [item for item in items if _item_log_key(item) not in prev_urls]
